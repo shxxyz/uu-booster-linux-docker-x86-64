@@ -73,22 +73,25 @@
 
 ## 3. 最终架构和数据路径
 
-```text
-游戏主机
-  IPv4 gateway + DNS = UU_CONTAINER_IP
-          │
-          │ 目标 MAC 为容器 macvlan MAC
-          ▼
-服务器物理网卡 ── Docker macvlan ── 容器网络命名空间
-                                         │
-                               eth0 → Linux bridge br-lan
-                                         │
-                         dnsmasq + UU 插件 + TUN + netfilter
-                                         │
-                                         ▼
-                                  原主路由 / Internet
-
-宿主机自身：原 IP → 原默认网关，路径不经过 UU 容器
+```mermaid
+flowchart TB
+    Console["游戏主机 · IPv4 网关和 DNS 指向 UU"] -->|容器 MAC| NIC
+    subgraph Server["Linux 服务器"]
+        NIC["物理网卡"] -->|macvlan bridge| Eth
+        subgraph Namespace["UU 容器网络命名空间"]
+            Eth["eth0"] --> Bridge["br-lan · 容器 IP 与 MAC"]
+            Bridge --> Rules["netfilter 与策略路由"]
+            Rules -->|本地 DNS| DNS["dnsmasq"]
+            Rules -->|加速策略命中| Plugin["TUN 与 UU 插件"]
+            Rules -->|普通转发| Egress["经 br-lan 出站"]
+            Plugin --> Egress
+            DNS --> Egress
+        end
+        Host["宿主机 · 原 IP"]
+    end
+    Egress --> Router["原主路由"]
+    Host -->|原默认路由| Router
+    Router --> Internet["互联网"]
 ```
 
 关键实现：
@@ -130,9 +133,15 @@ UU 服务创建的 Docker 对象固定为：
 
 测试时线上 UU 仍为 `v14.9.4`，PS5 的加速规则处于活动状态。用临时用户态进程将 Tailscale 和家庭 LAN 上的两段连接分开。服务器只在自己的 Tailscale IPv4 上监听，限制来源为测试 Mac，目标固定为 PS5。没有发布子网路由，没有修改网关、转发开关、UU 规则或 Compose。该进程不随项目安装。
 
-```text
-Mac → 服务器 Tailscale IP → 用户态中转 → 服务器 LAN IP → PS5
-                         ← 双向转发 ←
+```mermaid
+flowchart LR
+    Client["Mac 客户端"] <-->|Tailscale| Tail
+    subgraph Server["Linux 服务器 · 宿主网络"]
+        Tail["tailscale0 · 服务器 Tailscale IP"] <--> Relay["用户态中转"]
+        Relay <--> LAN["以太网 · 服务器 LAN IP"]
+    end
+    LAN <-->|同网段双向通信| Console["PS5"]
+    Console -->|游戏加速| UU["UU 容器 · 独立网络"]
 ```
 
 - 客户端手动指定服务器的 Tailscale 地址。自动发现可能选中 PS5 的内网地址，无法验证中转。使用 UDP/9302 单播查询时，待机收到 620，开机后收到 200。未单独验证远程唤醒。

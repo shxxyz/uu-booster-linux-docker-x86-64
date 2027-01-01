@@ -5,17 +5,13 @@
 在普通 x86_64 Linux 服务器上运行网易 UU 加速器，无需 OpenWrt 环境。  
 容器不提供 DHCP，也不会成为全网默认网关。
 
-```text
-PS5 / Switch ── 网关和 DNS 指向 UU ─────┐
-                                      ｜
-手机（首次绑定时临时指向 UU）──────────────┤
-                                       ▼
-                              [UU Docker：独立 IP]
-                                       │
-                                       ▼
-                                  原主路由/互联网
-
-Linux 宿主机 ───────────────────────> 原主路由（路径不变）
+```mermaid
+flowchart LR
+    Console["PS5 / Switch"] -->|网关和 DNS| UU["UU 容器 · 独立 IP"]
+    Phone["手机"] -.->|仅首次绑定| UU
+    UU --> Router["主路由"]
+    Host["Linux 宿主机"] -->|原默认网关| Router
+    Router --> Internet["互联网"]
 ```
 
 ## 使用前提
@@ -94,6 +90,14 @@ cp .env.example .env
 **默认关闭。** 只用 UU 的用户可以跳过本节。旧 `.env` 无需补字段，也无需安装 Tailscale 或 Go。
 
 远程客户端连接服务器的 Tailscale 地址。独立的 Go 容器再用服务器的局域网地址连接 PS5，PS5 直接向同网段的服务器回包。游戏加速仍走 UU。无需发布 Tailscale 子网路由、映射公网端口或改动 PS5 网关。
+
+```mermaid
+flowchart LR
+    Client["远程游玩客户端"] <-->|Tailscale| Relay["服务器上的 Go 中转"]
+    Relay <-->|局域网直连| PS5["PS5"]
+    PS5 -->|游戏加速| UU["独立的 UU 容器"]
+    UU --> Router["主路由"]
+```
 
 ### 开启
 
