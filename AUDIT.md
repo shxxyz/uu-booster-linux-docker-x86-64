@@ -6,19 +6,19 @@
 
 ## 1. 当前状态快照
 
-记录日期：2026-10-07。
+记录日期：2027-01-01。
 
 ### 官方插件锁
 
 - 类型：`openwrt-x86_64`
-- 版本：`v14.9.4`
-- 固定下载地址：`https://uurouter-19.gdl.nieapps.com/uuplugin/openwrt-x86_64/v14.9.4/uu.tar.gz`
-- 官方 API MD5：`760d0bead1a0fb8d459ced0f9ed087ac`
-- 本项目锁定 SHA-256：`73e2eea46eb2d3cd3c34bf3945e1572efee5718b406014258d46e65e041b6dbc`
-- 大小：`3142525` 字节
+- 版本：`v14.14.4`
+- 固定下载地址：`https://uurouter-19.gdl.nieapps.com/uuplugin/openwrt-x86_64/v14.14.4/uu.tar.gz`
+- 官方 API MD5：`0eb1d3078b6553e8917139e8afe4f4af`
+- 本项目锁定 SHA-256：`e54c41e6c58b7f497aa562b78e28a1f8cb4157625a6cfdb6fbdb808da56cfbb7`
+- 大小：`3218732` 字节
 - 官方 API 返回的无 key 地址使用 HTTP；本次实测其证书有效的 HTTPS 形式与带 key 的 HTTPS 主地址返回相同文件，MD5、SHA-256、大小和归档结构与锁一致。本项目固定 HTTPS 形式；本次未重复测试明文 HTTP。
 - 本次审计查询时，官方最新版本和 MD5 与以上锁一致。
-- 2026-10-07 再次查询官方 `openwrt-x86_64` API，仍返回 `v14.9.4`，MD5 和无 key 地址与当前锁一致，未发现更新。本次仅检查元数据，没有重新下载或执行插件。
+- `v14.14.4` 已通过下载校验、静态兼容性审计和安装脚本的缓存升级测试，详见第 7 节。尚未在目标 Linux 服务器构建或运行，新版的设备识别、加速和网络规则仍需实测。
 - `v14.9.4` 通过包完整性和静态兼容性审计；2026-09-22 用户部署后确认新版可用，并提供正常启动日志。用户同时反馈 `log_level=debug` 没有产生常规 UU 日志，原因与后续调查见第 6 节。此次“可用”反馈未逐项列出 Switch、NAT 类型和重启恢复结果。
 
 ### 实机环境与结果
@@ -83,7 +83,7 @@
                                          │
                                eth0 → Linux bridge br-lan
                                          │
-                         dnsmasq + UU 插件 + tun0 + netfilter
+                         dnsmasq + UU 插件 + TUN + netfilter
                                          │
                                          ▼
                                   原主路由 / Internet
@@ -214,7 +214,7 @@ Docker Engine 自身会在宿主机建立服务、`docker0` 和 Docker 防火墙
 
 输出路径方面，`0x45fbf0` 的日志分发检查回调；无回调分支在 `0x46001e` 使用 C++ 输出流，经字符串写入、换行和 flush 路径输出。入口启动 `./uuplugin ./uu.conf` 时继承 stdout/stderr，没有重定向到 `/dev/null`。但这个输出函数只在调用点的独立阈值检查通过后执行；此前仅确认配置解析和输出函数存在，就推断修改配置足以打开控制台日志，证据不完整。
 
-2026-09-22 用户实测：启动提示为 `log_level=debug`，能看到 `read from guardian` 以及 nft 命令输出，但没有 `[DEBUG]` / `[INFO]` 常规日志。这说明进程输出能够进入 Docker，不能简单归因于 Docker 没收日志或 stdout 缓冲。进一步对当前锁定的 `uuplugin`（SHA-256 `caaa7935cb3bb5d514d3ce7040a9f8520a817ee23dceb78c79c36b16fb690044`）检查：
+2026-09-22 用户实测：启动提示为 `log_level=debug`，能看到 `read from guardian` 以及 nft 命令输出，但没有 `[DEBUG]` / `[INFO]` 常规日志。这说明进程输出能够进入 Docker，不能简单归因于 Docker 没收日志或 stdout 缓冲。以下地址和偏移只针对 `v14.9.4` 的 `uuplugin`（SHA-256 `caaa7935cb3bb5d514d3ce7040a9f8520a817ee23dceb78c79c36b16fb690044`）：
 
 - 控制台阈值位于虚拟地址 `0xb5a048`，根据 ELF PT_LOAD 映射对应文件偏移 `0x55a048`，初始 32 位值为 `4`。例如主程序 `0x403ad5` 只有该阈值小于等于 `1` 才进入 info 的控制台输出分支；普通 debug/info/warning/fatal（0–3）因此被挡住。
 - 另一条日志通道使用 `0xb5a044`（文件偏移 `0x55a044`），初始值为 `3`，其调用路径进入 `0x460140` 的排队逻辑，不能视为标准输出。
@@ -281,7 +281,7 @@ xuplugin-guardian
 
 三个可执行文件都是静态链接 Linux x86-64 ELF；`uuplugin` 和 guardian 已 strip。
 
-当前 `v14.9.4` 的固定无 key 地址使用证书有效的 HTTPS，仓库中预先记录的 SHA-256 仍是普通安装的内容完整性锚；传输内容不匹配时不会执行。制作新版本锁提交时尚无预先可信的新 SHA-256，首次信任仍依赖 UU 官方 HTTPS API 提供的 MD5、随后计算的 SHA-256 和人工审计；官方没有可验证的代码签名，因此不能证明闭源程序本身安全。历史 `v14.2.2` 无 key 主机只能使用 HTTP，已不再是当前锁的传输边界。
+当前 `v14.14.4` 的固定无 key 地址使用证书有效的 HTTPS，仓库中预先记录的 SHA-256 仍是普通安装的内容完整性锚；传输内容不匹配时不会执行。制作新版本锁提交时尚无预先可信的新 SHA-256，首次信任仍依赖 UU 官方 HTTPS API 提供的 MD5、随后计算的 SHA-256 和人工审计；官方没有可验证的代码签名，因此不能证明闭源程序本身安全。历史 `v14.2.2` 无 key 主机只能使用 HTTP，已不再是当前锁的传输边界。
 
 仓库不提供自动更新锁文件的脚本。上游版本只能在独立工作区中下载和审计，由维护者手动更新 `plugin.lock`、适配代码与本文件，并作为一个可复核的提交发布。目标机上的 `install.sh` 无论官方版本多新，都只能安装当前 checkout 已锁定的包。
 
@@ -320,6 +320,33 @@ xuplugin-guardian
 
 **验证与复查：** 本次检查官方 API 解析、锁字段、MD5/SHA-256/大小、tar allowlist、ELF 静态属性、Shell 语法、Compose YAML 语法和安装／卸载 dry-run；还将缓存路径指向独立 `tmp/` 目录，直接调用现有 `ensure_locked_plugin`，实际完成从官方 API 查询到新锁包下载、全项校验的流程。没有执行 `install.sh --apply` 或新版二进制。目标机更新后必须检查健康状态、手机控制、PS5/Switch 加速，并在加速期间查看完整 `nft -a list ruleset`；尤其留意新传输策略的连通性、慢连接重试和实际 DNS 目标。绑定卷沿用原有配置，保留旧版本提交以便重新构建回退。
 
+2026-10-07 复查官方元数据，版本、MD5 和无 key 地址仍与当时的 `v14.9.4` 锁一致。
+
+### `v14.14.4` 升级审计（2027-01-01）
+
+**结论**　沿用现有镜像、入口脚本、权限和持久卷。静态对比未发现需要新增依赖、设备节点或宿主挂载的变化。审计机为 macOS arm64，没有 Docker CLI 或本地 Docker Engine，未运行插件或部署到目标机。
+
+**下载与结构**　使用仓库的 `query_latest` 取得 `v14.14.4`，官方 MD5 为 `0eb1d3078b6553e8917139e8afe4f4af`。签名主地址和第 1 节无 key 地址经 HTTPS 分别下载后逐字节相同，共 `3218732` 字节，SHA-256 为 `e54c41e6c58b7f497aa562b78e28a1f8cb4157625a6cfdb6fbdb808da56cfbb7`。沿用原 URL 白名单。以旧锁 SHA-256 核验 `v14.9.4` 基线后比较两包，均只有以下四个普通文件，无链接、重复条目或额外路径。
+
+| 文件 | 相对 `v14.9.4` 的变化 |
+| --- | --- |
+| `uu.conf` | 权限 0644，仅版本号变化，保留 `log_level=info` |
+| `uuplugin` | `5636592` → `5771888` 字节，新 SHA-256 为 `8d1423392ac2eb08581b42cdb0728891894358eedfb6b3443724db4b1e93fff6` |
+| `xuplugin-guardian` | 逐字节不变，`46400` 字节 |
+| `xtables-nft-multi` | 逐字节不变，`1776024` 字节 |
+
+三个程序均为 0755、x86-64 静态 ELF，无 `PT_INTERP` 或 `PT_DYNAMIC`。主程序仍标识 OpenWrt GCC 7.3.0，构建时间字符串为 `2026-11-12 12:11:10`。仍可见 `/dev/net/tun`、`tun0`、`br-lan`、`/var/run/uuplugin.pid`、`/usr/sbin/uu/`、`.sn`、`.uuplugin_uuid`、`uu.update`、`uu.uninstall` 和原有策略路由命令模板。
+
+**网络与设备识别**　按上一节方法比较主程序的 `.rodata`，新增 232 条、移除 78 条可打印字符串。旧筛选式得到 175 → 177 条，漏掉不含命令名或文件路径的 iptables 参数。追加正则 `|^-t |^ip |dport|sport|fwmark|^tun[0-9]+$` 后得到 243 → 245 条，新增 4 条、移除 2 条。以下是模板与日志线索，运行时要以实际下发策略和计数器为准。
+
+- TCP/53 的 mangle DROP 增删模板由 `INPUT` 移到 `PREROUTING`。若启用，经过容器转发的 TCP DNS 也可能被丢弃。UDP/53 DNAT 模板仍在。升级后分别复查原生 nftables 和 iptables 路径，尤其注意第 6 节记录的设备级规则。
+- 新增按入接口和目标 IP 设置 MARK 的一对 mangle PREROUTING 模板，同时出现 `qos down mark` 日志。没有证据表明该标记与此前 PS5 出站 UDP 的 `0x163` 相同。原有 UDP 端口范围、`p2p_port_ranges` 和 fwmark 路由模板仍在，不能据此认定 Remote Play 一定直连或经节点转发。
+- 新增 `device_probe_period`、`device_tcp_rule`、`enable_switch_probe_conntrack` 和 mDNS 组播不可用时退回单播的日志。另见 `RegionLock` 的 UDP/ICMP 地区规则、`LinkLoadStat` 带宽阈值和 `channel_quality_report` v2 字段。尚未确认哪些策略默认启用。不要将这些内部字段直接作为封装配置。
+
+**验证范围**　逐个检查 Shell 语法，解析 Compose YAML，运行安装和卸载 dry-run。在独立临时目录用 `ensure_locked_plugin` 将旧缓存替换为官方新包，再验证命中新缓存无需重下。模拟上游版本不同、同版本 MD5 变化、返回错误包及 tar 多出成员，确认分别提示 NOTE、WARNING 或拒绝错误内容。以上测试未触碰实际绑定卷。
+
+目标机按第 15 节复验，特别检查手机控制、PS5/Switch 识别和实际加速。加速期间将 `ip -4 rule`、`ip -4 route show table all` 与 `nft -a list ruleset` 对照，按现场接口名核对 TUN 流量。若需回退，保留绑定卷，切回升级前的 `bab2b71` 并重新构建。
+
 ## 8. 官方 OpenWrt 安装器审计
 
 2026-08-23 的官方百科指向 2026-07-15 版安装脚本。其 OpenWrt 分支会：
@@ -343,7 +370,7 @@ xuplugin-guardian
 
 从字符串、命令模板和配置路径可确认 `uuplugin` 会：
 
-- 打开 `/dev/net/tun`，创建和配置 `tun0`；
+- 打开 `/dev/net/tun`，创建和配置 TUN 接口。包内有 `tun0` 字符串，旧版加速现场曾观察到 `tun163`，检查时用 `ip link` 确认实际名称；
 - 执行 `ip route`、`ip rule`，使用 fwmark 和独立路由表；
 - 写入 iptables/nftables 的 filter、mangle、nat 规则，包括 MARK、DNAT、DNS DNAT 和 FORWARD；
 - 尝试加载 `tun`、`nfnetlink`、`nf_conntrack_netlink`；
