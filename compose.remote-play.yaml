@@ -1,0 +1,27 @@
+name: netease-uu-remote-play
+services:
+  remote-play:
+    image: netease-uu-remote-play:local
+    build: ./remote-play
+    container_name: netease-uu-remote-play
+    network_mode: host
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run:rw,noexec,nosuid,nodev,size=64k,uid=65532,gid=65532,mode=0700
+    pids_limit: 64
+    mem_limit: 64m
+    environment:
+      REMOTE_PLAY_LISTEN_IP: ${REMOTE_PLAY_LISTEN_IP:-}
+      REMOTE_PLAY_LAN_IP: ${REMOTE_PLAY_LAN_IP:-}
+      REMOTE_PLAY_PS5_IP: ${REMOTE_PLAY_PS5_IP:-}
+      REMOTE_PLAY_ALLOWED_IPS: ${REMOTE_PLAY_ALLOWED_IPS:-}
+    healthcheck:
+      test: ["CMD", "/relay", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3

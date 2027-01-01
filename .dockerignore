@@ -10,3 +10,6 @@ AUDIT.md
 install.sh
 uninstall.sh
 tests
+remote-play
+compose.remote-play.yaml
+vendor/uu-install*

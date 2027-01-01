@@ -87,7 +87,60 @@ cp .env.example .env
 - 默认网关：填写 `UU_CONTAINER_IP`。
 - DNS：填写 `UU_CONTAINER_IP`。
 
-保存后运行主机自带的联网测试，并在手机 UU App 中选择使用中选择游戏、开启加速。只有采用这组网关和 DNS 的设备会经过容器。
+保存后运行主机自带的联网测试，并在手机 UU App 中选择游戏、开启加速。只有采用这组网关和 DNS 的设备会经过容器。
+
+## 可选功能 · 通过 Tailscale 远程游玩 PS5
+
+**默认关闭。** 只用 UU 的用户可以跳过本节。旧 `.env` 无需补字段，也无需安装 Tailscale 或 Go。
+
+远程客户端连接服务器的 Tailscale 地址。独立的 Go 容器再用服务器的局域网地址连接 PS5，PS5 直接向同网段的服务器回包。游戏加速仍走 UU。无需发布 Tailscale 子网路由、映射公网端口或改动 PS5 网关。
+
+### 开启
+
+1. 服务器与客户端需要在 Tailscale 上互通。Linux 服务器上应有 `tailscale0`，用 `tailscale ip -4` 查看地址。服务器与 PS5 需在同一 IPv4 子网。
+2. 使用已配对、支持手动指定主机 IP 的客户端。确认 Tailscale 访问策略和服务器防火墙允许该客户端访问服务器的 TCP 9295 和 UDP 9296、9297、9302。
+3. 在 `.env` 中填写以下配置。示例地址都要替换为自己的地址，已有字段请直接修改。
+
+```dotenv
+REMOTE_PLAY_ENABLED=true
+# 服务器的 Tailscale IPv4
+REMOTE_PLAY_LISTEN_IP=100.64.0.10
+# 服务器自己的局域网 IPv4，不填 UU 容器地址
+REMOTE_PLAY_LAN_IP=192.168.1.20
+# PS5 的局域网 IPv4
+REMOTE_PLAY_PS5_IP=192.168.1.30
+# 客户端的 Tailscale IPv4，多个地址用英文逗号分隔
+REMOTE_PLAY_ALLOWED_IPS=100.64.0.11,100.64.0.12
+```
+
+**只应用中转设置**，不下载、构建、启动或重启 UU。即使仓库已有新版 UU，也可以在游戏期间使用此命令。
+
+```sh
+sudo ./install.sh --apply --remote-play-only
+```
+
+首次开启会下载 Go 构建镜像。只有中转容器共享宿主网络，使用非 root 用户、只读根文件系统和零 Linux capability。它只在指定的 `tailscale0` 地址监听，只转发白名单客户端到指定 PS5。UU 仍在独立的 macvlan 网络中。
+
+客户端手动连接 **`REMOTE_PLAY_LISTEN_IP`**（示例为 `100.64.0.10`）。选择自动发现的局域网地址可能绕过中转。中转只支持上述四个端口的 IPv4 单播，未验证 PSN 自动打洞、跨公网表现或远程唤醒。若画面正常但无声，建议在同一有声场景下对比局域网直连和中转，并检查客户端音频输出。
+
+### 关闭或查看状态
+
+将 `.env` 中的 `REMOTE_PLAY_ENABLED` 改为 `false`，再运行同一条命令。它会断开当前远程游玩连接、移除中转容器并释放端口，保留中转镜像供下次使用。
+
+```sh
+sudo ./install.sh --apply --remote-play-only
+```
+
+中转使用独立的 Compose 项目。启用时可用以下命令查看状态、日志或临时暂停和恢复。
+
+```sh
+docker compose -f compose.remote-play.yaml ps
+docker logs --tail 50 netease-uu-remote-play
+docker compose -f compose.remote-play.yaml stop remote-play
+docker compose -f compose.remote-play.yaml start remote-play
+```
+
+临时暂停不会改写 `.env`。如果配置仍为 `true`，下次应用安装脚本时会再次启动。更新白名单或地址后也用 `--apply --remote-play-only`。配置校验失败时请检查报错并重新应用，旧中转可能仍在运行。
 
 ## 日常操作
 
@@ -120,7 +173,9 @@ git pull --ff-only
 sudo ./install.sh --apply
 ```
 
-`install.sh` 仍只安装刚刚拉取到的锁定版本。命名 volume `netease-uu-state` 会被复用，正常更新无需重新登录或绑定 UU。
+`install.sh` 只安装当前仓库锁定的版本。请保留原来的 `.env`。早期配置中的 `UU_UPSTREAM_DNS` 仍可读取，两个字段同时存在时优先采用 `DNSMASQ_UPSTREAM`。命名卷 `netease-uu-state` 会被复用，正常更新无需重新登录或绑定 UU。
+
+完整升级会同时应用中转设置。首次升级、UU 版本或配置变化时，UU 容器可能重建并短暂中断加速。只想调整中转时使用 `sudo ./install.sh --apply --remote-play-only`。
 
 ## 卸载与还原
 
@@ -130,7 +185,7 @@ sudo ./install.sh --apply
 ./uninstall.sh
 ```
 
-移除容器、网络和镜像，但保留 UU 绑定：
+移除 UU 容器、网络和镜像，同时清理可选中转容器及其镜像，保留 UU 绑定：
 
 ```sh
 ./uninstall.sh --apply
@@ -182,7 +237,7 @@ docker compose logs --tail 200 uu
 
 ## 许可证
 
-本仓库自有的脚本和文档采用 [WTFPL Version 2](LICENSE)。该许可证不适用于安装时另行下载的网易 UU 闭源程序。
+本仓库自有的代码和文档采用 [WTFPL Version 2](LICENSE)。该许可证不适用于安装时另行下载的网易 UU 闭源程序。
 
 ## 声明
 

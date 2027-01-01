@@ -63,7 +63,7 @@
 2. 主要服务 PS5 和 Switch；
 3. 宿主机默认路由、DNS 和普通流量路径不受 UU 影响；
 4. 优先使用 Docker 隔离闭源插件的 TUN、路由和防火墙修改；
-5. 不使用 `--privileged` 或 host network；
+5. 所有容器禁用 `--privileged`。UU 禁用 host network，仅可选的自有 Go 中转使用宿主网络；
 6. 安装和卸载默认 dry-run，只有显式 `--apply` 才写入；
 7. 插件版本只通过经审计的仓库提交更新，不在目标机上自动改锁或追新；
 8. 能明确卸载，并区分“保留绑定”和“彻底清理”；
@@ -101,7 +101,7 @@
 - `/tmp` 和 `/run` 是 tmpfs；插件每次启动从只读镜像内容复制到 `/tmp/uu` 后执行。
 - `UU_SNAT_MODE=off` 只表示封装层不额外增加 `MASQUERADE`；闭源插件仍可能按自身逻辑写入 nat 表。
 
-项目创建的 Docker 对象固定为：
+UU 服务创建的 Docker 对象固定为：
 
 - container：`netease-uu`
 - network：`netease-uu-lan`
@@ -109,7 +109,24 @@
 - volume：`netease-uu-state`
 - local cache：`vendor/uu.tar.gz`，不提交 Git
 
-### PS5 Remote Play 经 Tailscale 中转的实测（2027-01-01）
+### 可选的 Go 中转服务
+
+`compose.remote-play.yaml` 定义独立项目 `netease-uu-remote-play`，服务名为 `remote-play`，容器与本地镜像分别为 `netease-uu-remote-play` 和 `netease-uu-remote-play:local`。选择独立 Compose 文件，以便正常执行 UU 的 `compose up`、`down` 或清理孤立容器时不会把另一项服务带上。两者没有 `depends_on`、共享卷或共享的自定义网络。
+
+- 仅中转共享宿主网络，这样它能直接绑定宿主的 Tailscale 和 LAN 地址。这个例外使中转能够访问宿主网络命名空间中的服务。镜像只含 Go 标准库编译的静态程序，使用 `scratch`、UID/GID 65532、`cap_drop: ALL`、`no-new-privileges`、只读根文件系统、64 MiB 内存和 64 个 PID 的限制。没有挂载宿主目录、Docker socket、TUN 或 UU 身份卷。Go 构建镜像以 digest 固定，升级工具链时同步核对 digest 并复测。
+- 入口同时检查 `tailscale0` 的本机 IPv4 和 LAN 接口的实际子网，拒绝通配地址、空白名单、CIDR、非 Tailscale 客户端、指向服务器自身的目标和子网广播地址。监听前使用 `SO_BINDTODEVICE` 限定 `tailscale0`。若内核拒绝该操作会启动失败，禁止回退到监听所有接口或自动增加权限。仍应在 Tailscale 管理端限制可访问的设备。
+- TCP/9295 接受连接后按来源地址筛选，最多并行 32 个会话，连接 PS5 超时 5 秒。双向复制字节，半关闭后给另一方向最多 10 秒收尾。UDP/9302、9297、9296 各自最多保留 32 个映射，以客户端 IP 和临时端口为键，双向空闲 90 秒回收。LAN 端使用绑定服务器 LAN IP 的连接型 UDP socket，回包目标固定。Tailscale 端允许 IPv4 分片，没有更改接口 MTU。程序不解析媒体内容，不记录数据包或配对凭据。
+- `check` 模式只校验地址、白名单和接口，不占用端口。主进程成功监听全部四个端口后，在容器私有 tmpfs 写入 `/run/ready`。健康检查只判断启动就绪，无法确认 PS5 已开机、应用层配对或媒体质量。若 Tailscale 接口被删除后重建，需重新检查监听及连通性，必要时重启中转。
+
+### 安装、兼容性与回归
+
+- 缺省和 `REMOTE_PLAY_ENABLED=false` 都只检查并清理本项目遗留的中转容器，不构建中转、不要求 Tailscale。关闭时保留镜像，卸载时清理。启用时构建上下文仅限 `remote-play/`。独立的 `check` 容器验证通过后才应用新配置。若预检失败，旧白名单可能继续生效，需立即撤销时先关闭中转。
+- `install.sh --apply --remote-play-only` 在 UU 环境检查和下载前分支返回。它不读取 UU 锁、不处理 UU 容器。即使本地已有未部署的 UU 升级，也应使用此入口单独调整中转。
+- 完整 `--apply` 继续检查官方元数据与锁定包。兼容老模板的 `UU_UPSTREAM_DNS`，只作为缺少 `DNSMASQ_UPSTREAM` 时的后备值。健康检查通过后在 `vendor/uu-install` 记录 UU 构建输入、渲染后的 UU 配置的组合 SHA-256，以及容器 ID 和健康状态。记录与健康容器匹配时跳过 UU 构建，仍应用中转设置。记录缺失或输入变化时执行原有的 UU 构建流程。删除此记录可要求下次完整应用重新运行构建。卸载会清理记录。
+- 2027-01-01 在目标服务器上用真实 Compose 校验了 `v14.2.2`、`v14.6.22`、`v14.9.4` 的示例配置。用模拟 Docker 测试安装分支，未对线上 UU 执行完整升级。另在临时目录构建并启停真实 Go 容器，核对四个监听均绑定到 `tailscale0`。错误白名单被预检拒绝，旧中转继续提供服务。测试 Mac 经该中转收到 PS5 的 UDP/9302 状态回复 200。关闭后四个监听均消失，UU 的容器 ID、启动时间和 healthy 状态保持不变。
+- 下方的 1080p 数据来自早期临时 Python 原型。Go 版仅完成本地 TCP/UDP 回环与目标机发现测试，尚未重测真实音视频和手柄。复测时用手动地址连接，并核对目标机两侧套接字、UU 的设备级 UDP 计数器及 conntrack。避免把已有 UU 业务流量误判成串流。
+
+### PS5 Remote Play 经 Tailscale 中转的原型实测（2027-01-01）
 
 测试时线上 UU 仍为 `v14.9.4`，PS5 的加速规则处于活动状态。用临时用户态进程将 Tailscale 和家庭 LAN 上的两段连接分开。服务器只在自己的 Tailscale IPv4 上监听，限制来源为测试 Mac，目标固定为 PS5。没有发布子网路由，没有修改网关、转发开关、UU 规则或 Compose。该进程不随项目安装。
 
@@ -161,7 +178,7 @@ ip -details link show dev enp3s0
 
 普通 Docker bridge 不会让局域网设备直接把容器当作同网段网关。要实现相同效果，需要宿主机端口映射、转发、NAT 或策略路由，违背“宿主网络不受影响”的约束。
 
-### 为什么不是 host network
+### UU 为什么不用 host network
 
 闭源插件会创建 TUN、路由规则和 netfilter 规则。`--network host --privileged` 会让这些变化直接进入宿主机，并将容器隔离基本清空，因此明确禁止。
 
@@ -177,7 +194,7 @@ ipvlan L2 可以共用父接口 MAC，但内核按目标 IPv4/IPv6 地址把入�
 
 ## 5. 容器权限与安全边界
 
-Compose 当前明确禁止或不提供：
+UU 服务的 `compose.yaml` 明确禁止或不提供：
 
 - `privileged`；
 - host network；
@@ -187,7 +204,7 @@ Compose 当前明确禁止或不提供：
 - 可写 root filesystem；
 - 安装时修改宿主默认路由、DNS、sysctl、iptables/nftables 或 Docker daemon 配置。
 
-容器删除所有默认 capability，只增加：
+UU 容器删除所有默认 capability，只增加：
 
 - `NET_ADMIN`：创建 bridge/TUN、路由和 netfilter；
 - `NET_RAW`：插件的原始套接字与网络探测；
@@ -492,6 +509,9 @@ dnsmasq: failed to change group-id to root: Operation not permitted
 | `plugin.lock` | 当前审计插件的固定无 key URL、版本、MD5、SHA-256 和大小 |
 | `Dockerfile` | 构建运行环境并执行包内 SHA-256 检查 |
 | `compose.yaml` | macvlan、capability、TUN、只读文件系统、卷和健康检查 |
+| `compose.remote-play.yaml`、`remote-play/` | 独立的可选 Go 中转、构建和回环测试 |
+| `scripts/remote-play.sh` | 中转预检、启停和清理 |
+| `tests/install.sh` | 离线验证安装分支和旧配置兼容性 |
 | `install.sh` | dry-run 默认；目标机检查、官方包校验、构建和健康等待 |
 | `uninstall.sh` | dry-run 默认；删除项目 Docker 对象，可选清除绑定和缓存 |
 | `scripts/lib.sh` | 官方 API、下载、代理、hash、archive allowlist 和 Compose 封装 |
@@ -525,7 +545,7 @@ UU 发布新版本时，版本 bump 必须作为一次独立、可复核的仓�
 - 同版本官方 MD5 变化时输出 `WARNING`，且绝不自动改锁；已有缓存只能在锁定 SHA-256 仍匹配时继续使用；
 - 插件 tar 出现额外路径时拒绝继续；
 - 不自动执行 UU monitor 或未知下载脚本；
-- 不使用 `--privileged`、host network 或 Docker socket；
+- 禁用 `--privileged` 和 Docker socket，UU 不允许使用 host network。仅第 3 节的可选 Go 服务共享宿主网络；
 - 不自动修改宿主机网络；
 - 不把 `.env`、闭源包、Mac App、日志或用户身份文件提交 Git。
 
@@ -534,8 +554,10 @@ UU 发布新版本时，版本 bump 必须作为一次独立、可复核的仓�
 ### 不需要目标机的静态检查
 
 ```sh
-sh -n scripts/container-entrypoint.sh scripts/healthcheck.sh
-bash -n install.sh uninstall.sh scripts/lib.sh
+for file in scripts/container-entrypoint.sh scripts/healthcheck.sh; do sh -n "$file" || exit 1; done
+for file in install.sh uninstall.sh scripts/lib.sh scripts/remote-play.sh tests/install.sh; do bash -n "$file" || exit 1; done
+bash tests/install.sh
+(cd remote-play && go test -race ./... && go vet ./...)
 ./install.sh
 ./uninstall.sh
 ```
@@ -575,7 +597,7 @@ docker exec netease-uu nft list ruleset
 
 应提交：
 
-- 脚本、Dockerfile、Compose、`.env.example`、`plugin.lock`、README、本审计文档和 `LICENSE`。
+- Go 源码和测试、脚本、Dockerfile、Compose、`.env.example`、`plugin.lock`、README、本审计文档和 `LICENSE`。
 
 不得提交：
 
@@ -585,7 +607,7 @@ docker exec netease-uu nft list ruleset
 - UU 日志、缓存、账号、SN、UUID 或设备身份；
 - 本地 `tmp/` 和 `.DS_Store`。
 
-仓库不再分发 UU 闭源二进制；安装时从官方服务下载。项目自身的脚本和文档采用 WTFPL Version 2，许可证只覆盖本仓库自有内容，不覆盖网易 UU 的闭源程序、名称或商标。
+仓库不再分发 UU 闭源二进制；安装时从官方服务下载。项目自身的代码和文档采用 WTFPL Version 2，许可证只覆盖本仓库自有内容，不覆盖网易 UU 的闭源程序、名称或商标。
 
 ## 17. 参考资料
 

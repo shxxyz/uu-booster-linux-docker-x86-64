@@ -4,22 +4,40 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=scripts/lib.sh
 source "$ROOT/scripts/lib.sh"
+source "$ROOT/scripts/remote-play.sh"
 
 apply=0
-case "${1:-}" in
-    '') ;;
-    --apply) apply=1 ;;
-    -h|--help)
-        say "Usage: ./install.sh [--apply]"
-        exit 0
-        ;;
-    *) die "unknown argument: $1" ;;
+relay_only=0
+for arg in "$@"; do
+    case "$arg" in
+        --apply) apply=1 ;;
+        --remote-play-only) relay_only=1 ;;
+        -h|--help)
+            say "Usage: ./install.sh [--apply] [--remote-play-only]"
+            exit 0
+            ;;
+        *) die "unknown argument: $arg" ;;
+    esac
+done
+relay_enabled="$(env_value REMOTE_PLAY_ENABLED || true)"
+relay_enabled="${relay_enabled:-false}"
+case "$relay_enabled" in
+    true|false) ;;
+    *) die "REMOTE_PLAY_ENABLED must be true or false" ;;
 esac
 
 show_plan() {
+    if [ "$relay_enabled" = true ]; then
+        say "Remote Play: run $RELAY_NAME on host networking (tailscale0 TCP 9295, UDP 9296/9297/9302)."
+    else
+        say "Remote Play: disabled; remove the relay container if present."
+    fi
+    if [ "$relay_only" -eq 1 ]; then
+        say "Relay only. Will not build, start or stop UU."
+        [ "$apply" -eq 1 ] || say "Dry run only. Add --apply to change the relay."
+        return
+    fi
     say "UU Docker installation plan"
-    say ""
-    say "Will create only these Docker objects:"
     say "  container: netease-uu"
     say "  network:   netease-uu-lan (macvlan)"
     say "  image:     netease-uu-openwrt:local"
@@ -42,24 +60,25 @@ show_plan
 [ "$(uname -m)" = "x86_64" ] || die "the official package is x86_64-only"
 [ -f "$ENV_FILE" ] || die "copy .env.example to .env and review every value first"
 
-need_command awk
-need_command curl
 need_command docker
-need_command ip
-need_command md5sum
-need_command mktemp
-need_command sha256sum
-need_command sort
-need_command stat
-need_command tar
-need_command tr
-
 docker info >/dev/null 2>&1 || die "rootful Docker Engine is not running or not accessible"
+if [ "$relay_only" -eq 1 ] && [ "$relay_enabled" = false ]; then
+    apply_relay
+    exit 0
+fi
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required"
 compose_version="$(docker compose version --short | sed 's/^v//')"
 [[ "$compose_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "cannot parse Docker Compose version"
 [ "$(printf '%s\n' 2.23.2 "$compose_version" | sort -V | head -n 1)" = "2.23.2" ] \
     || die "Docker Compose 2.23.2 or newer is required (found $compose_version)"
+if [ "$relay_only" -eq 1 ]; then
+    apply_relay
+    exit 0
+fi
+
+for command_name in awk curl ip md5sum mktemp sha256sum sort stat tar tr; do
+    need_command "$command_name"
+done
 [ -c /dev/net/tun ] || die "/dev/net/tun is missing; load tun on the host, then retry"
 
 parent="$(env_value UU_PARENT_INTERFACE)"
@@ -68,6 +87,13 @@ gateway="$(env_value UU_UPSTREAM_GATEWAY)"
 container_ip="$(env_value UU_CONTAINER_IP)"
 mac="$(env_value UU_MAC_ADDRESS)"
 dnsmasq_upstream="$(env_value DNSMASQ_UPSTREAM 2>/dev/null || true)"
+if [ -z "$dnsmasq_upstream" ]; then
+    dnsmasq_upstream="$(env_value UU_UPSTREAM_DNS)"
+    if [ -n "$dnsmasq_upstream" ]; then
+        note "Using legacy UU_UPSTREAM_DNS for dnsmasq. Rename it to DNSMASQ_UPSTREAM when convenient."
+    fi
+fi
+export DNSMASQ_UPSTREAM="$dnsmasq_upstream"
 snat="$(env_value UU_SNAT_MODE)"
 
 [[ "$parent" =~ ^[a-zA-Z0-9_.:-]+$ ]] || die "invalid UU_PARENT_INTERFACE"
@@ -98,8 +124,23 @@ fi
 
 ensure_locked_plugin
 
-say "Building the local image and starting the isolated gateway..."
-compose up --detach --build
+# Skip the UU build on relay-only .env changes. A new container ID, changed
+# build input or rendered UU configuration invalidates the last success.
+stamp="$VENDOR_DIR/uu-install"
+uu_inputs="$(
+    {
+        sha256sum "$LOCK_FILE" "$ROOT/Dockerfile" "$ROOT/scripts/container-entrypoint.sh" \
+            "$ROOT/scripts/healthcheck.sh" "$COMPOSE_FILE"
+        compose config uu
+    } | sha256sum | awk '{print $1}'
+)"
+running_id="$(docker inspect -f '{{.Id}} {{.State.Health.Status}}' netease-uu 2>/dev/null || true)"
+if [[ "$running_id" == *" healthy" ]] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$uu_inputs $running_id" ]; then
+    say "UU configuration and running container unchanged; skipping UU build and restart."
+else
+    say "Building the local image and starting the isolated gateway..."
+    compose up --detach --build uu
+fi
 
 health=""
 for _ in $(seq 1 30); do
@@ -113,8 +154,13 @@ if [ "$health" != "healthy" ]; then
     compose logs --tail 120 uu >&2 || true
     die "container did not become healthy (status: ${health:-unknown})"
 fi
+running_id="$(docker inspect -f '{{.Id}} {{.State.Health.Status}}' netease-uu)"
+stamp_tmp="$(mktemp "$stamp.XXXXXX")"
+printf '%s %s\n' "$uu_inputs" "$running_id" > "$stamp_tmp"
+mv -f "$stamp_tmp" "$stamp"
 
 say ""
 say "UU gateway is healthy at $container_ip (MAC $mac)."
 say "Next: temporarily set the phone gateway and DNS to $container_ip to bind in the UU app."
 say "Then set only the PS5/Switch gateway and DNS to $container_ip."
+apply_relay

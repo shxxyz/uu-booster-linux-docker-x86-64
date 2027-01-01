@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$ROOT/scripts/lib.sh"
+source "$ROOT/scripts/remote-play.sh"
 
 apply=0
 purge=0
@@ -19,6 +21,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 printf '%s\n' "UU Docker uninstall plan"
+printf '%s\n' "  remove optional relay container and image: $RELAY_NAME"
 printf '%s\n' "  remove container: netease-uu"
 printf '%s\n' "  remove network:   netease-uu-lan"
 printf '%s\n' "  remove image:     netease-uu-openwrt:local"
@@ -41,6 +44,12 @@ command -v docker >/dev/null 2>&1 || {
     exit 1
 }
 
+docker info >/dev/null 2>&1 || die "Docker Engine is not accessible"
+remove_relay
+if docker image inspect "$RELAY_NAME:local" >/dev/null 2>&1; then
+    docker image rm "$RELAY_NAME:local" >/dev/null
+fi
+
 if docker container inspect netease-uu >/dev/null 2>&1; then
     docker stop --time 20 netease-uu >/dev/null || true
     docker rm netease-uu >/dev/null
@@ -54,6 +63,7 @@ if docker image inspect netease-uu-openwrt:local >/dev/null 2>&1; then
     docker image rm netease-uu-openwrt:local >/dev/null || true
 fi
 
+rm -f "$ROOT/vendor/uu-install"
 if [ "$purge" -eq 1 ]; then
     if docker volume inspect netease-uu-state >/dev/null 2>&1; then
         docker volume rm netease-uu-state >/dev/null
